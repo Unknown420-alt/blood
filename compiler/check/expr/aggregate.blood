@@ -200,8 +200,15 @@ pub fn agg_field(env: Env, mut s: State, r: Request, base: std.meta.Expr, name: 
 }
 
 pub fn agg_field_of(env: Env, mut s: State, r: Request, base: std.meta.Expr, name: str) -> u32 fails { blood.Rejected, blood.Unsupported } {
-    let at = site(r.expr)
     let read = expr(env, mut s, child(r, base, Option.None))?
+    agg_field_on(env, mut s, r, read, base, name)?
+}
+
+/// Read field `name` from already-checked value `read` (originating at `base`).
+priv fn agg_field_on(
+    env: Env, mut s: State, r: Request, read: u32, base: std.meta.Expr, name: str,
+) -> u32 fails { blood.Rejected, blood.Unsupported } {
+    let at = site(r.expr)
     let b = refine_operand(env, mut s, read, base)?
     let bt = known_ty(mut s, b, site(base))?
     match s.b.g.types.nodes[blood.Ordinal.index(bt)] {
@@ -1162,6 +1169,15 @@ pub fn agg_init(env: Env, mut s: State, r: Request, d: std.meta.Def, args: Vec<s
         Option.None => Option.None,
     }
     let owner = agg_owner(env, mut s, r, d, expected, at)?
+    if owner.sig.node is blood.SigNode.Const { ty: cty, .. }
+        && args.len() == 0 && fields.len() == 0 && !open_implicit(env.open, r.expr.id.to_u32())
+    {
+        if env.d.exprs[r.expr.id] is std.meta.ExprNode.EnumInit { variant, .. } {
+            let ct = import_ty(env, mut s, owner.sig.types, owner.path, cty, at)?
+            let read = v_const(mut s, owner.callee, ct, r.expr)?
+            return agg_field_on(env, mut s, r, read, r.expr, variant)?
+        }
+    }
     // A variant written with no type arguments against an expectation that names another type
     // (`.None` where a `str` is wanted) is a mismatch: its enum's argument cannot be read off
     // that type, and "0 of 1 written" would name the wrong problem. A struct literal names its

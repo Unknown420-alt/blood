@@ -211,7 +211,11 @@ pub fn call_arg_access(env: Env, mut s: State, r: Request, t: Target, mut inf: I
         if !(p.binder is blood.Binder.View) { fail gap(a, blood.Feature.Closure) }
         let n = call_named_fn_arg(env, mut s, child(r, arg.value, Option.None), t, mut inf, p.ty, def, i)?
         call_carg(mut s, m, n, blood.Binder.View, last)?
-    } else if receiver is Option.None && arg.value.id < env.d.exprs.len() && env.d.exprs[arg.value.id] is std.meta.ExprNode.EnumInit { fields, .. } && fields.len() == 0 && (try call_callback_formal(t, p.ty, a)).ok() is Option.Some {
+    } else if receiver is Option.None && arg.value.id < env.d.exprs.len()
+        && env.d.exprs[arg.value.id] is std.meta.ExprNode.EnumInit { ty: ety, fields, .. }
+        && fields.len() == 0 && !call_enum_init_is_const(env, ety, a)
+        && (try call_callback_formal(t, p.ty, a)).ok() is Option.Some
+    {
         visit_expr(mut s, arg.value)?
         if !(p.binder is blood.Binder.View) { fail gap(a, blood.Feature.Closure) }
         let n = call_variant_arg(env, mut s, r, t, mut inf, p.ty, arg.value)?
@@ -325,6 +329,15 @@ priv fn call_lent_text(env: Env, mut s: State, sig: blood.Sig, h: blood.TyId, p:
     if blood.Ordinal.index(h) >= s.b.g.types.nodes.len() || !(s.b.g.types.nodes[blood.Ordinal.index(h)] is blood.TyNode.Str) { return h }
     if arg.id >= env.d.exprs.len() || !(env.d.exprs[arg.id] is std.meta.ExprNode.ByteSlice) { return h }
     ty(mut s, blood.TyNode.View { elem: h }, site(arg))?
+}
+
+/// Whether `EnumInit { ty, .. }` names a `const` (e.g. `CFG.F` on a struct `const`).
+priv fn call_enum_init_is_const(env: Env, ty: std.meta.Def, at: blood.Site) -> bool {
+    if ty.id >= env.d.refs.len() || env.d.refs[ty.id] is blood.DefRef.Open { return false }
+    try {
+        let path = sig_type_path(env.d, env.sigs, ty)?
+        nominal_sig_view(env, path, at)?.node is blood.SigNode.Const
+    } catch { blood.Unsupported { .. } => false }
 }
 
 /// An explicit-owner enum initializer (`Maybe.None`) or positional variant constructor call

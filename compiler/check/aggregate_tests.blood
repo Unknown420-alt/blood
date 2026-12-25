@@ -1983,6 +1983,70 @@ test "checker aggregate builds InitOrderIndex once and grows probes linearly for
     assert p8 * 2 < p4 * 5
 }
 
+test "uppercase field on capitalized const struct reads the field instead of an enum variant" {
+    let header = """
+namespace other
+@derive(Copy)
+pub struct Inner { pub v: u64, pub HI: u64 }
+pub fn Inner.bump(inner: Inner) -> u64 { inner.v + 1 }
+pub fn apply(f: fn(u64) -> u64, x: u64) -> u64 { f(x) }
+@derive(Copy)
+pub struct Outer { pub INNER: Inner, pub MAX: u64 }
+@derive(Copy)
+pub struct Pair<A, B> { pub FIRST: A, pub SECOND: B }
+pub const CFG: Outer = Outer { INNER: Inner { v: 9, HI: 5 }, MAX: 40 }
+namespace rp
+pub enum Kind { MAX, OTHER }
+pub const CFG: other.Outer = other.CFG
+pub const Cfg: other.Outer = other.Outer { INNER: other.Inner { v: 1, HI: 2 }, MAX: 10 }
+pub const PAIR: other.Pair<u64, u64> = other.Pair { FIRST: 3, SECOND: 4 }
+pub const NUM: u64 = 1
+pub const FROM_CFG: u64 = CFG.MAX
+"""
+    let ok_src = """
+${header}
+pub fn entry() -> u64 {
+    let k = match Kind.MAX { Kind.MAX => 2, Kind.OTHER => 0 }
+    let inner = CFG.INNER
+    let s1 = CFG.MAX + Cfg.MAX + rp.CFG.MAX + other.CFG.MAX + inner.v + CFG.INNER.HI
+    let s2 = CFG.INNER.bump() + other.CFG.INNER.bump() + PAIR.FIRST + FROM_CFG
+    s1 + s2 + k
+}
+"""
+    assert rp_run(ok_src) == "ok 209"
+    let bad_missing = "${header}\npub fn entry() -> u64 { CFG.NOPE }\n"
+    assert rp_run(bad_missing).starts_with("rejected unknown_field")
+    let bad_scalar = "${header}\npub fn entry() -> u64 { NUM.MAX }\n"
+    assert rp_run(bad_scalar).starts_with("rejected unknown_field")
+    let bad_targs = "${header}\npub fn entry() -> u64 { CFG<u64>.MAX }\n"
+    assert rp_run(bad_targs).starts_with("rejected type_argument")
+    let bad_struct = "${header}\npub fn entry() -> u64 { other.Outer.MAX }\n"
+    assert rp_run(bad_struct).starts_with("rejected type_mismatch")
+    let bad_assign = "${header}\npub fn entry() -> u64 { CFG.MAX = 1; 0 }\n"
+    assert rp_run(bad_assign).starts_with("rejected invalid_place")
+    let bad_fields = "${header}\npub fn entry() -> u64 { CFG.MAX { a: 1 } }\n"
+    assert rp_run(bad_fields).starts_with("rejected type_mismatch")
+    let bad_type = "${header}\npub fn entry() -> bool { CFG.MAX }\n"
+    assert rp_run(bad_type).starts_with("rejected type_mismatch")
+    let cb_src = """
+namespace rp
+pub struct Outer { pub MAX: u64 }
+pub const CFG: Outer = Outer { MAX: 40 }
+pub fn apply(f: fn(u64) -> u64, x: u64) -> u64 { f(x) }
+pub fn entry() -> u64 { apply(CFG.MAX, 1) }
+"""
+    let cb_ok = try {
+        let _ = ct_check_program_at(cb_src, "rp.entry", "src/main.blood")?
+        false
+    } catch {
+        blood.Rejected { diags } => diags.len() != 0
+            && diags[0].code is blood.Code.TypeMismatch
+            && !fs_last_word(diags[0]).contains("not a variant")
+        _ => ?
+    }
+    assert cb_ok
+}
+
 test "init_order_index covers empty, absent, out-of-range, unsorted, duplicate, stale, and cached-no-rescan" {
     let empty_env = fx_env([
         as_reordered_pair_node(0),
