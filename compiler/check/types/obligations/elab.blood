@@ -119,6 +119,29 @@ priv struct PendingLitBlame {
     priv op_ctx: ScalarCtx = ScalarCtx {}
 }
 
+@derive(Copy)
+priv enum ForwardClosureKind { Lifted, Inline }
+
+/// Conditional closed expected type for a `?`-covered call that applies only when the call itself
+/// (or a nested call propagating into the same `TryFrame`) actually fails.
+@derive(Copy)
+priv enum ForwardHint {
+    ClosureVar {
+        var: blood.UVarId,
+        want: blood.TyId,
+        parent_body: u32,
+        closure_body: u32,
+        try_depth: u64,
+        kind: ForwardClosureKind,
+    },
+    CoveredArg {
+        body: u32,
+        arg_expr: u32,
+        try_depth: u64,
+        want: blood.TyId,
+    },
+}
+
 /// Per-body elaboration state embedded in `State`: the inference table over the body's one type
 /// table, its has-infer column (arena.blood), and the work deferred until types settle.
 /// `open_vals` and `open_locals` are the values and locals whose type was still open when written:
@@ -134,6 +157,7 @@ pub struct Elab {
     pending_unit_defaults: Vec<blood.UVarId> = []
     lits: Vec<PendingLit> = []
     priv lit_blames: Vec<PendingLitBlame> = []
+    priv forward_hints: Vec<ForwardHint> = []
     empties: Vec<PendingEmpty> = []
     inits: Vec<PendingInit> = []
     calls: Vec<PendingCall> = []

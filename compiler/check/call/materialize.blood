@@ -898,6 +898,32 @@ priv fn call_arg_checked_at(env: Env, mut s: State, r: Request, t: Target, mut i
     v_carg_at(m, post, access)
 }
 
+/// Match a callee's return type against a closed expected type without committing; skips a bare
+/// `Param` return against a `view V` hint so invariant containers like `buf<V>.get(i)` infer
+/// `T = V` from arguments first.
+priv fn fn_call_match_ret_hint(
+    env: Env, s: State, t: Target, inf: Infer, ret: blood.TyId, value: blood.TyId,
+    at: blood.Site,
+) -> Option<MatchState> fails { blood.Unsupported } {
+    let ret_view_ambig = blood.Ordinal.index(ret) < t.sig.types.nodes.len()
+        && t.sig.types.nodes[blood.Ordinal.index(ret)] is blood.TyNode.Param
+        && blood.Ordinal.index(value) < s.b.g.types.nodes.len()
+        && s.b.g.types.nodes[blood.Ordinal.index(value)] is blood.TyNode.View
+    if ret_view_ambig { return .None }
+    let mctx = MatchContext { self_mode: MatchSelf.Closed, rel: Rel.Read, at }
+    let st = MatchState { binds: inf.fixed(), self_ty: inf.self_ty }
+    // A result is read into the hint. Align their outer views before binding T.
+    let pattern = ret
+    let want = value
+    while ty_view_elem(t.sig.types, pattern, at)? is .Some(elem) {
+        pattern = below(pattern, elem, at)?
+        want = v_view_elem(s, want) ?? want
+    }
+    if match_sig_type(env, s.b.g.types, t.sig.types, t.path, mctx, pattern, want, mut st)? {
+        .Some(st)
+    } else { .None }
+}
+
 /// Start a function call's inference; defer pre-binding a bare `Param` return against a `view V`
 /// hint so invariant containers like `buf<V>.get(i)` infer `T = V` from arguments first.
 pub fn fn_call_start(env: Env, mut s: State, r: Request, t: Target, written: Vec<std.meta.Ty>, hint: Option<blood.TyId>) -> Infer fails { blood.Rejected, blood.Unsupported } {
@@ -908,21 +934,8 @@ pub fn fn_call_start(env: Env, mut s: State, r: Request, t: Target, written: Vec
     if has_requires && intrinsic is Option.Some { fail missing(at, blood.Construct.Requires) }
     let inf = infer_start(env, mut s, t.sig, written, MatchSelf.Closed, at)?
     if written.len() == 0 && inf.binds.len() != 0 && hint is Option.Some(value) {
-        let ret_view_ambig = blood.Ordinal.index(ret) < t.sig.types.nodes.len()
-            && t.sig.types.nodes[blood.Ordinal.index(ret)] is blood.TyNode.Param
-            && blood.Ordinal.index(value) < s.b.g.types.nodes.len()
-            && s.b.g.types.nodes[blood.Ordinal.index(value)] is blood.TyNode.View
-        if !ret_view_ambig {
-            let mctx = MatchContext { self_mode: MatchSelf.Closed, rel: Rel.Read, at }
-            let st = MatchState { binds: inf.fixed(), self_ty: inf.self_ty }
-            // A result is read into the hint. Align their outer views before binding T.
-            let pattern = ret
-            let want = value
-            while ty_view_elem(t.sig.types, pattern, at)? is .Some(elem) {
-                pattern = below(pattern, elem, at)?
-                want = v_view_elem(s, want) ?? want
-            }
-            if match_sig_type(env, s.b.g.types, t.sig.types, t.path, mctx, pattern, want, mut st)? { infer_commit(env, mut s, mut inf, st, ExpectOrigin.Return { site: at })? }
+        if fn_call_match_ret_hint(env, s, t, inf, ret, value, at)? is .Some(st) {
+            infer_commit(env, mut s, mut inf, st, ExpectOrigin.Return { site: at })?
         }
     }
     inf

@@ -898,13 +898,33 @@ pub fn fails(env: Env, mut s: State, r: Request) -> u32 fails { blood.Rejected, 
                 let n = expr(env, mut s, child_mode(r, value, Mode.Synth))?
                 return propagate_shaped(env, mut s, r, value, n)?
             }
-            let operand = child_mode(r, value, r.ctx.elab)
+            // Only Call and CallClosure reach here (fail_operand above).
+            let is_call = env.d.exprs[value.id] is std.meta.ExprNode.Call
+            let is_leading_dot = is_call
+                && env.d.exprs[value.id] is std.meta.ExprNode.Call { has_member: true, .. }
+                && open_dot(env.open, value.id.to_u32()) is Option.Some
+            let expected: Option<blood.TyId> = if !is_leading_dot {
+                Mode.closed(mut s, r.ctx.elab)?
+            } else { Option.None }
+            let use_default = is_call && !is_leading_dot && expected is Option.Some
+            let op_elab: Mode = if expected is Option.Some { Mode.Synth } else { r.ctx.elab }
+            let operand = child_mode(r, value, op_elab)
             operand.ctx.mode = FailureMode.Cover
             // `State.covered` counts this `?`'s own covered arguments: it starts at zero here and
             // the enclosing `?`'s count comes back on every exit, so a nested `?` never leaks.
             let outer = s.covered
             s.covered = 0
-            let n = try { expr(env, mut s, operand)? } catch {
+            let n = try {
+                if use_default {
+                    visit_expr(mut s, value)?
+                    let out = match try_result_ok(env, mut s, operand)? {
+                        .Some(res) => res
+                        .None => call_with_default(env, mut s, operand, expected)?
+                    }
+                    elab_settle(mut s, out)?
+                    out
+                } else { expr(env, mut s, operand)? }
+            } catch {
                 blood.Rejected { diags } => { s.covered = outer; fail blood.Rejected { diags } }
                 blood.Unsupported { feature, site: blame, rule } => { s.covered = outer; fail blood.Unsupported { feature, site: blame, rule } }
             }

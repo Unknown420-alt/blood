@@ -2835,3 +2835,384 @@ pub fn get_bound<U, C: Get<U>>(c: C, f: () -> () fails E) -> U fails E { let _ =
     let failing_option = "${header}pub fn h(b: bool) -> u64 { run_forward({ => if b { fail Boom {} }; Option.Some(3u64) }) ?? 7 }\n"
     assert ct_expect_code(failing_option, "t.h", "src/main.blood", "type_mismatch")?
 }
+
+test "? on infallible generic call does not forward unwrapped expected type into call operand" {
+    let header = """
+namespace rp
+pub struct Err {}
+pub struct Err2 {}
+pub struct Boxed { pub v: u64 }
+pub fn Boxed.make() -> Boxed fails { Err } { Boxed { v: 2 } }
+pub fn Boxed.pick<T>(b: Boxed, move x: T) -> T { let _ = b; x }
+pub trait FromNum { fn from_num() -> Self fails { Err } }
+pub impl FromNum for Boxed { fn from_num() -> Boxed fails { Err } { Boxed { v: 3 } } }
+pub struct Tag {}
+pub trait FailGet { fn get() -> Self fails { Err } }
+pub trait OkGet { fn get() -> Option<u64> }
+pub impl OkGet for Tag { fn get() -> Option<u64> { .Some(19) } }
+pub struct Wrap<T> { pub v: T }
+pub impl FromNum for Wrap<u8> { fn from_num() -> Wrap<u8> fails { Err } { Wrap { v: 11 } } }
+pub fn id<T>(move x: T) -> T { x }
+pub fn fail_id<T>(move x: T) -> T fails { Err } { x }
+pub fn fail_const() -> u64 fails { Err } { 9 }
+pub fn fail_opt() -> Option<u64> fails { Err } { .Some(11) }
+pub fn mk_some<T>(move x: T) -> Option<T> { .Some(x) }
+pub fn mk_ok<T>(move x: T) -> Result<T, Err> { .Ok(x) }
+pub fn first<T>(move a: T, move b: T) -> T { a }
+pub fn takes_u64(x: u64) -> u64 { x + 1 }
+pub fn run_fwd<R>(f: () -> R fails E) -> R fails E { f()? }
+pub fn wrap_fwd<R>(f: () -> R fails E) -> Option<R> fails E { .Some(f()?) }
+pub fn q_opt_annot(move x: Option<u64>) -> Option<u64> { let v: u64 = id(move x)?; .Some(v) }
+pub fn q_opt_arg(move x: Option<u64>) -> Option<u64> { .Some(takes_u64(id(move x)?)) }
+pub fn q_opt_binop(move x: Option<u64>) -> Option<u64> { .Some(id(move x)? + 1u64) }
+pub fn q_res_annot(move x: Result<u64, str>) -> Result<u64, str> {
+    let v: u64 = id(move x)?
+    .Ok(v)
+}
+pub fn q_nested(move x: Option<Option<u64>>) -> Option<Option<u64>> {
+    let inner: Option<u64> = id(move x)?
+    .Some(inner)
+}
+pub fn q_mk_some() -> Option<u8> { let v: u8 = mk_some(42)?; .Some(v) }
+pub fn q_mk_ok() -> u8 fails { Err } { let v: u8 = mk_ok(7)?; v }
+pub fn q_first_dot() -> Option<u64> { let v: u64 = first(.Some(1u64), .None)?; .Some(v) }
+pub fn q_res_in_opt(move x: Result<u64, Err>) -> Option<u64> fails { Err } {
+    let v: u64 = id(move x)?
+    .Some(v)
+}
+pub fn q_covered() -> u64 fails { Err } { let v: u64 = id(fail_const())?; v }
+pub fn q_cov_lit() -> u8 fails { Err } { let v: u8 = id(fail_id(14))?; v }
+pub fn q_fail_lit() -> u8 fails { Err } { let v: u8 = fail_id(5)?; v }
+pub fn q_lead() -> u64 fails { Err } { let b: Boxed = .make()?; b.v }
+pub fn q_trait() -> u64 fails { Err } { let b: Boxed = FromNum.from_num()?; b.v }
+pub fn q_cb(move x: Option<u64>, f: (move Option<u64>) -> Option<u64>) -> Option<u64> {
+    let v: u64 = f(move x)?
+    .Some(v)
+}
+pub fn q_fwd_opt() -> Option<u64> { let v: u64 = run_fwd({ => Option.Some(3u64) })?; .Some(v) }
+pub fn q_wrap_lit() -> Option<u8> { let v: u8 = wrap_fwd({ => 4 })?; .Some(v) }
+pub fn q_wrap_fail(b: bool) -> Option<u64> fails { Err } {
+    let v: Option<u64> = wrap_fwd({ => if b { fail Err {} }; 12 })?
+    v
+}
+pub fn q_same_err(move r: Result<u64, Err>) -> Result<u64, Err> {
+    let v: u64 = first(move r, .Ok(1u64))?
+    .Ok(v)
+}
+pub fn q_diff_err(move r: Result<u64, Err2>) -> Option<u64> fails { Err2 } {
+    let v: u64 = first(move r, .Ok(1u64))?
+    .Some(v)
+}
+pub fn q_recv_cov() -> u8 fails { Err } { let v: u8 = Boxed.make().pick(21)?; v }
+pub fn q_tag_get() -> Option<u64> { let v: u64 = Tag.get()?; .Some(v) }
+pub fn q_wrap_from() -> u8 fails { Err } { let w: Wrap<u8> = Wrap.from_num()?; w.v }
+pub fn q_coal_lit() -> u8 { mk_some(13) ?? 0 }
+pub fn u8_or(o: Option<u8>, d: u8) -> u8 { o ?? d }
+pub fn unwrap_or(o: Option<u64>, d: u64) -> u64 { o ?? d }
+"""
+    let ok_src = """
+${header}
+pub fn entry() -> u64 {
+    let r = match q_res_annot(.Ok(10)) { .Ok(v) => v, .Err => 0 }
+    let n = match q_nested(.Some(.Some(6))) { .Some(.Some(v)) => v, _ => 0 }
+    let se = match q_same_err(.Ok(1)) { .Ok(v) => v, .Err => 0 }
+    let de = try { unwrap_or(q_diff_err(.Ok(14))?, 0) } catch { _ => 0 } + se
+    let a = unwrap_or(q_opt_annot(.Some(2)), 0) + unwrap_or(q_opt_arg(.Some(3)), 0)
+    let b = unwrap_or(q_opt_binop(.Some(4)), 0) + r + n + unwrap_or(q_first_dot(), 0)
+    let c = unwrap_or(q_fwd_opt(), 0) + unwrap_or(q_cb(.Some(6), { move x => x }), 0) + de
+    let d = try {
+        let w = unwrap_or(q_wrap_fail(false)?, 0) + unwrap_or(q_tag_get(), 0)
+        unwrap_or(q_res_in_opt(.Ok(8))?, 0) + q_covered()? + q_lead()? + q_trait()? + w
+    } catch { _ => 0 }
+    let e = try {
+        let u = if q_mk_ok()? == 7 { 7u64 } else { 0 }
+        let u2 = if q_fail_lit()? == 5 { 5u64 } else { 0 }
+        let u3 = if q_cov_lit()? == 14 { 14u64 } else { 0 }
+        let u4 = if u8_or(q_mk_some(), 0) == 42 { 42u64 } else { 0 }
+        let u5 = if u8_or(q_wrap_lit(), 0) == 4 { 4u64 } else { 0 }
+        let u6 = if q_recv_cov()? == 21 { 21u64 } else { 0 }
+        let u7 = if q_wrap_from()? == 11 { 11u64 } else { 0 }
+        u + u2 + u3 + u4 + u5 + u6 + u7 + (if q_coal_lit() == 13 { 13u64 } else { 0 })
+    } catch { _ => 0 }
+    a + b + c + d + e
+}
+"""
+    // 182 - 11 (q_opt_cov) + 19 (q_tag_get) + 21 (q_recv_cov) + 11 (q_wrap_from) = 222
+    assert rp_run_owned(ok_src) == "ok 222"
+    let bad = """
+${header}
+pub fn bad(move x: Result<u64, Err>) -> Option<u64> { let v: u64 = id(move x)?; .Some(v) }
+pub fn entry() -> u64 { let _ = bad(.Ok(1)); 0 }
+"""
+    assert rp_run_owned(bad).starts_with("rejected unhandled_failure")
+    let bad_q185 = """
+${header}
+pub fn bad(move r: Result<u64, Err2>) -> Result<u64, Err> fails { Err2 } {
+    let v: u64 = first(move r, .Ok(1u64))?
+    .Ok(v)
+}
+pub fn entry() -> u64 { try { let _ = bad(.Ok(1))?; 0 } catch { _ => 0 } }
+"""
+    assert rp_run_owned(bad_q185).starts_with("rejected type_mismatch")
+    let bad_cov = """
+${header}
+pub fn bad() -> Option<u64> fails { Err } { let v: Option<u64> = first(fail_opt(), .None)?; v }
+pub fn entry() -> u64 { try { let _ = bad()?; 0 } catch { _ => 0 } }
+"""
+    assert rp_run_owned(bad_cov).starts_with("rejected unhandled_failure")
+}
+
+test "? on nested forwarding closure calls keeps expected type when inner call fails" {
+    let header = """
+namespace std
+pub trait Discard {}
+pub enum Option<T> { None, Some { value: T } }
+pub enum Result<T, E> { Ok { value: T }, Err { error: E } }
+namespace t
+pub struct NotFound {}
+pub struct Boxed { pub v: u64 }
+pub trait FromNum { fn from_num() -> Self fails { NotFound } }
+pub impl FromNum for Boxed { fn from_num() -> Boxed fails { NotFound } { Boxed { v: 3 } } }
+pub service Log { fn ping() }
+pub fn with_span<R: ?Discard>(
+    name: str,
+    fields: u64 = 0,
+    body: () -> R from { body } fails E,
+) -> R needs { Log } fails E {
+    let _ = name
+    let _ = fields
+    body()?
+}
+@inline
+priv fn run_inline_block<R: ?Discard>(body: () -> R from { body } fails E) -> R fails E {
+    body()?
+}
+pub enum Choice { Some { value: u64 }, Empty, Other }
+pub fn identity<T: ?Discard>(move x: T) -> T { x }
+pub fn keep<T>(move x: T, n: u64) -> T { let _ = n; x }
+pub fn fail_const() -> u64 fails { NotFound } { 9 }
+pub fn wrap_fwd<R>(body: () -> R fails E) -> Option<R> fails E { Option.Some(body()?) }
+pub fn through_opt<R>(body: () -> Option<R> fails E) -> Option<R> fails E { body()? }
+pub fn always_fail<R>() -> R fails { NotFound } { fail NotFound {} }
+pub fn fail_id<T>(move x: T) -> T fails { NotFound } { x }
+"""
+    let ok_cases = [
+        // Exact std/log_tests.blood shape: single and nested with_span inside run_inline_block.
+        """
+pub fn h() -> bool needs { Log } {
+    try {
+        let _: u64 = with_span("off", { => fail NotFound {} })?
+        false
+    } catch { NotFound => true }
+}
+""",
+        """
+pub fn h() -> bool needs { Log } {
+    try {
+        let _: u64 = run_inline_block({ =>
+            with_span("outer", { =>
+                with_span("inner", { => fail NotFound {} })?
+            })?
+        })
+        false
+    } catch { NotFound => true }
+}
+""",
+        // Three-level nesting, own-row failing callees, untyped literals, early return, and ??.
+        """
+pub fn h() -> u64 needs { Log } fails { NotFound } {
+    let v: u64 = with_span("a", { =>
+        with_span("b", { => with_span("c", { => fail NotFound {} })? })?
+    })?
+    v
+}
+""",
+        """
+pub fn h() -> u64 needs { Log } fails { NotFound } {
+    let v: u64 = with_span("outer", { => always_fail()? })?
+    v
+}
+""",
+        """
+pub fn h() -> u8 needs { Log } fails { NotFound } {
+    let v: u8 = with_span("outer", { => fail_id(42)? })?
+    v
+}
+""",
+        """
+pub fn h(b: bool) -> u8 needs { Log } fails { NotFound } {
+    let v: u8 = with_span("outer", { =>
+        with_span("inner", { => if b { fail NotFound {} }; 42 })?
+    })?
+    v
+}
+""",
+        """
+pub fn h(b: bool) -> u64 needs { Log } fails { NotFound } {
+    let v: u64 = with_span("outer", { =>
+        if b { return with_span("inner", { => fail NotFound {} })? }
+        1
+    })?
+    v
+}
+""",
+        """
+pub fn h() -> u64 needs { Log } {
+    with_span("outer", { => with_span("inner", { => fail NotFound {} })? }) ?? 7
+}
+""",
+        """
+pub fn h() -> Option<u64> needs { Log } fails { NotFound } {
+    let v: Option<u64> = wrap_fwd({ => with_span("inner", { => fail NotFound {} })? })?
+    v
+}
+""",
+        """
+pub fn h() -> u64 needs { Log } fails { NotFound } {
+    let b: Boxed = with_span("outer", { => FromNum.from_num()? })?
+    b.v
+}
+""",
+        // Compound callback return, intervening @inline, covered generic arg, and covered sibling.
+        """
+pub fn h() -> Option<u64> needs { Log } fails { NotFound } {
+    let v: Option<u64> = through_opt({ => with_span("inner", { => fail NotFound {} })? })?
+    v
+}
+""",
+        """
+pub fn h() -> u64 needs { Log } fails { NotFound } {
+    let v: u64 = with_span("outer", { =>
+        run_inline_block({ => with_span("inner", { => fail NotFound {} })? })
+    })?
+    v
+}
+""",
+        """
+pub fn h() -> bool needs { Log } {
+    try {
+        let _: u64 = identity(with_span("inner", { => fail NotFound {} }))?
+        false
+    } catch { NotFound => true }
+}
+""",
+        """
+pub fn h() -> bool {
+    try {
+        let _: u64 = identity(always_fail())?
+        false
+    } catch { NotFound => true }
+}
+""",
+        """
+pub fn h() -> Option<u64> fails { NotFound } {
+    let c: Choice = keep(.Some(1u64), fail_const())?
+    .Some(match c { .Some(x) => x, _ => 0 })
+}
+""",
+        // Infallible and locally caught callbacks must still unwrap Option/Result.
+        """
+pub fn h() -> Option<u64> needs { Log } {
+    let v: u64 = with_span("outer", { => with_span("inner", { => Option.Some(3u64) }) })?
+    .Some(v)
+}
+""",
+        """
+pub fn h() -> Result<u64, NotFound> needs { Log } {
+    let v: u64 = with_span("outer", { => Result<u64, NotFound>.Ok(3u64) })?
+    .Ok(v)
+}
+""",
+        """
+pub fn h() -> Option<u64> needs { Log } {
+    let v: u64 = with_span("outer", { =>
+        try { fail_id(Option.Some(3u64))? } catch { NotFound => Option.Some(4u64) }
+    })?
+    .Some(v)
+}
+""",
+        """
+pub fn h() -> Option<u64> needs { Log } {
+    let v: u64 = with_span("outer", { => fail_id(Option.Some(3u64)) ?? Option.Some(4u64) })?
+    .Some(v)
+}
+""",
+        """
+pub fn h() -> Option<u64> {
+    let v: u64 = run_inline_block({ =>
+        try { fail_id(Option.Some(3u64))? } catch { NotFound => Option.Some(4u64) }
+    })?
+    .Some(v)
+}
+""",
+    ]
+    let failures: str = ""
+    for index in 0..ok_cases.len() {
+        let body = ok_cases[index]
+        try {
+            let checked = ct_check_program_at("${header}${body}", "t.h", "src/main.blood")?
+            if fs_returns(checked) < 1 { failures.push(" [$index:no_return]") }
+        } catch {
+            blood.Rejected { diags } => {
+                let code = if diags.len() > 0 { blood.code_name(diags[0].code) } else { "empty" }
+                let word = if diags.len() > 0 { fs_last_word(diags[0]) } else { "" }
+                let tys = ""
+                if diags.len() > 0 {
+                    for arg in diags[0].args {
+                        if arg is blood.DiagArg.Ty { ty } {
+                            let ri = blood.Ordinal.index(ty.root)
+                            if ri < ty.types.nodes.len() {
+                                let tag = match ty.types.nodes[ri] {
+                                    .Unit => "()"
+                                    .Int { signed: false, bits: 64 } => "u64"
+                                    .Int { signed: false, bits: 8 } => "u8"
+                                    _ => "other"
+                                }
+                                tys.push(",$tag")
+                            }
+                        }
+                    }
+                }
+                failures.push(" [$index:$code$tys:$word]")
+            }
+            blood.Unsupported { feature, rule, .. } => {
+                failures.push(" [$index:unsup:${blood.feature_name(feature)}:$rule]")
+            }
+        }
+    }
+    assert failures == ""
+    let bad_unit = """
+${header}
+pub fn h() -> u64 needs { Log } { let v: u64 = with_span("x", { => () })?; v }
+"""
+    assert ct_expect_code(bad_unit, "t.h", "src/main.blood", "type_mismatch")?
+    let bad_fail_unit = """
+${header}
+pub fn h(b: bool) -> u64 needs { Log } fails { NotFound } {
+    let v: u64 = with_span("x", { => if b { fail NotFound {} }; () })?
+    v
+}
+"""
+    assert ct_expect_code(bad_fail_unit, "t.h", "src/main.blood", "type_mismatch")?
+    let bad_nested_unit = """
+${header}
+pub fn h(b: bool) -> u64 needs { Log } fails { NotFound } {
+    let v: u64 = with_span("outer", { =>
+        with_span("inner", { => if b { fail NotFound {} }; () })?
+    })?
+    v
+}
+"""
+    assert ct_expect_code(bad_nested_unit, "t.h", "src/main.blood", "type_mismatch")?
+    let bad_ret_opt = """
+${header}
+pub fn h(b: bool) -> u64 needs { Log } fails { NotFound } {
+    let v: u64 = with_span("outer", { =>
+        if b { return with_span("inner", { => fail NotFound {} })? }
+        Option.Some(3u64)
+    })?
+    v
+}
+"""
+    assert ct_expect_code(bad_ret_opt, "t.h", "src/main.blood", "type_mismatch")?
+}
