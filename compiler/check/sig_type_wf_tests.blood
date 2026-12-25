@@ -1464,3 +1464,50 @@ test "type WF rejects closures in data fields, refined bases, consts, and return
     let (d_ok_c, env_ok_c) = wf_source_closure_holder("${base}pub fn zero() -> u64 { 0 }\npub const OK: fn() -> u64 = zero", [0, 1, 2])?
     assert wf_verdict(d_ok_c, env_ok_c, true) == "accepted"
 }
+
+// Default generic type arguments used through a companion dot-call or a
+// derived `default()` must resolve like the explicit type (#5774): the
+// rebased imported default path can shorten to a 1-hop path whose slot
+// index sits past the declaration's own slots (inside the candidate
+// slots appended for the open dot-call), and must resolve through the
+// dependency table instead of failing malformed.
+
+pub struct DefGenBox2<T = Vec<u64>> { pub v: T }
+
+pub fn defgen_bug_vec_default() -> u64 {
+    let a: DefGenBox2 = DefGenBox2 { v: [1u64, 2u64] }
+    a.v.len()
+}
+
+pub struct DefGenFoo { pub x: u64 }
+pub fn DefGenFoo.get(foo: DefGenFoo) -> u64 { foo.x }
+pub enum DefGenMaybe<T = DefGenFoo> { Some(T), None }
+pub fn defgen_make_maybe() -> DefGenMaybe { DefGenMaybe.Some(DefGenFoo { x: 7u64 }) }
+
+pub fn defgen_bug_enum_default() -> u64 {
+    let a: DefGenMaybe = defgen_make_maybe()
+    match a {
+        .Some(v) => v.get()
+        .None => 0u64
+    }
+}
+
+@derive(Eq, std.Default)
+pub struct DefGenP<T = u64, U = Vec<T>> {
+    pub a: T
+    pub b: U
+}
+
+test "default generic Vec companion len resolves like explicit type" {
+    assert defgen_bug_vec_default() == 2
+}
+
+test "default generic enum companion get resolves like explicit type" {
+    assert defgen_bug_enum_default() == 7
+}
+
+test "default generic derive default resolves like explicit type" {
+    let x: DefGenP = DefGenP.default()
+    let y: DefGenP = DefGenP { a: 0u64, b: [] }
+    assert x == y
+}
