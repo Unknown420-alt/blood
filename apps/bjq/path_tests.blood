@@ -348,3 +348,110 @@ test "del applies overlapping slices, indexes and inner paths in the order jq do
         ("reduce range(30000) as $$_ ({a: 1, b: 2, c: 3}; [.]) | del(getpath([range(30000) | 0] + ([\"a\"], [\"b\"]))) | getpath([range(30000) | 0])", "null", "{\"c\":3}"),
     ])?
 }
+
+test "in-place container updates and setpath enforce exact MAX_TREE_DEPTH boundaries" {
+    let d3 = "null | setpath([range(65533)|0]; 1)"
+    let d4 = "null | setpath([range(65534)|0]; 1)"
+    let d5 = "null | setpath([range(65535)|0]; 1)"
+    let d6 = "null | setpath([range(65536)|0]; 1)"
+    let o4 = "null | setpath([range(65534)|\"k\"]; 1)"
+    let o5 = "null | setpath([range(65535)|\"k\"]; 1)"
+    let e5 = "null | setpath([range(65535)|0]; [])"
+    let e6 = "null | setpath([range(65536)|0]; [])"
+    let ts_ok = "null | setpath([range(65535)|0] + [{\"start\":0,\"end\":1}]; [1]) | length"
+    let ts_bad = "null | setpath([range(65535)|0] + [{\"start\":0,\"end\":1}]; [[1]]) | length"
+    let ts_over = "null | setpath([range(65536)|0] + [{\"start\":0,\"end\":1}]; [1]) | length"
+    let wrap36 = "null | setpath([range(65500)|0]; 1) | reduce range(36) as $$_ (.; [.]) | length"
+    let wrap37 = "null | setpath([range(65500)|0]; 1) | reduce range(37) as $$_ (.; [.]) | length"
+    let too_deep = "Path too deep"
+
+    // Exact MAX_TREE_DEPTH passes across `+=`, `*=`, `//=`, `. |=`, `setpath`, and slices.
+    check_eval([
+        ("(${d4}) as $$x | {a: []} | .a += [$$x] | .a | length", "null", "1"),
+        ("(${d3}) as $$x | {a: {k: []}} | .a[\"k\"] += [$$x] | .a.k | length", "null", "1"),
+        ("(${d4}) as $$x | {a: {}} | .a += {b: $$x} | .a | length", "null", "1"),
+        ("(${d5}) as $$x | [[1]] | .[0][0:1] += $$x | .[0] | length", "null", "2"),
+        ("(${d5}) as $$x | {a: $$x} | .a += null | .a | length", "null", "1"),
+        ("{} | .a += null", "null", "{\"a\":null}"),
+        ("(${d6}) | . += [1] | length", "null", "2"),
+        ("(${d4}) as $$x | {a: {}} | .a *= {b: $$x} | .a | length", "null", "1"),
+        ("(${d3}) as $$x | {a: {b: {}}} | .a *= {b: {c: $$x}} | .a.b | length", "null", "1"),
+        ("(${d6}) as $$x | {a: [1]} | .a //= $$x | .a", "null", "[1]"),
+        ("(${d5}) as $$x | {a: false} | .a //= $$x | .a | length", "null", "1"),
+        ("[${d4}] | .[0:1][0] += [1] | length", "null", "1"),
+        ("[${o4}] | .[0:1][0] *= {z: 1} | length", "null", "1"),
+        ("[${d4}] | .[0:1][0:1] += [1] | length", "null", "2"),
+        ("(${d6}) | . |= . | length", "null", "1"),
+        ("(${e6}) | . |= . | length", "null", "1"),
+        ("(${d5}) as $$x | [] | setpath([0]; $$x) | length", "null", "1"),
+        ("(${e5}) as $$x | [] | setpath([0]; $$x) | length", "null", "1"),
+        ("(${d6}) as $$x | [] | setpath([]; $$x) | length", "null", "1"),
+        ("null | setpath([range(65536)|0]; []) | length", "null", "1"),
+        ("[null | setpath([range(65536)|0]; [], {}) | length]", "null", "[1,1]"),
+        (ts_ok, "null", "1"),
+        (wrap36, "null", "1"),
+    ])?
+
+    // MAX_TREE_DEPTH + 1, inner slices, and over-deep paths fail cleanly with the expected fault.
+    assert r2_msg("(${d5}) as $$x | {a: []} | .a += [$$x]", "null") == too_deep
+    assert r2_msg("(${d4}) as $$x | {a: {k: []}} | .a[\"k\"] += [$$x]", "null") == too_deep
+    assert r2_msg("(${d5}) as $$x | {a: {}} | .a += {b: $$x}", "null") == too_deep
+    assert r2_msg("(${d6}) as $$x | [[1]] | .[0][0:1] += $$x", "null") == too_deep
+    assert r2_msg("(${d5}) as $$x | {a: {}} | .a *= {b: $$x}", "null") == too_deep
+    assert r2_msg("(${d4}) as $$x | {a: {b: {}}} | .a *= {b: {c: $$x}}", "null") == too_deep
+    assert r2_msg("(${d6}) as $$x | {a: false} | .a //= $$x", "null") == too_deep
+    assert r2_msg("[${d5}] | .[0:1][0] += [1]", "null") == too_deep
+    assert r2_msg("[${d5}] | .[0:1][0] += null", "null") == too_deep
+    assert r2_msg("[${d5}] | .[0:1][0] //= [1]", "null") == too_deep
+    assert r2_msg("[${o5}] | .[0:1][0] *= {z: 1}", "null") == too_deep
+    assert r2_msg("[${d5}] | .[0:1][0:1] += [1]", "null") == too_deep
+    assert r2_msg("null | getpath([range(65537)|0]) += null", "null") == too_deep
+    let gp_alt = "null | getpath([range(65537)|0] + [{\"start\":0,\"end\":0}]) //= 1"
+    let gp_alt_edge = "null | getpath([range(65536)|0] + [{\"start\":0,\"end\":0}]) //= 1"
+    assert r2_msg(gp_alt, "null") == too_deep
+    assert r2_msg(gp_alt_edge, "null") == too_deep
+    assert r2_msg("{} | .a += null | reduce range(65536) as $$_ (.; [.])", "null") == too_deep
+    let viv2 = "{} | .a[\"b\"] += null | reduce range(65535) as $$_ (.; [.])"
+    assert r2_msg(viv2, "null") == too_deep
+    assert r2_msg("(${d6}) | . |= [.]", "null") == too_deep
+    assert r2_msg("(${e6}) | . |= [.]", "null") == too_deep
+    assert r2_msg("(${d6}) as $$x | [] | setpath([0]; $$x)", "null") == too_deep
+    assert r2_msg("null | setpath([range(65536)|0]; [1])", "null") == too_deep
+    assert r2_msg("null | setpath([range(65537)|0]; [])", "null") == too_deep
+    assert r2_msg(ts_bad, "null") == too_deep
+    assert r2_msg(ts_over, "null") == too_deep
+    assert r2_msg("(${d6}) as $$x | 5 | setpath([\"a\"]; $$x)", "null") == too_deep
+    assert r2_msg(wrap37, "null") == too_deep
+    assert r2_msg("[1, 2] | .[0:1] += {a: 1}", "null")
+        == "array ([1]) and object ({\"a\":1}) cannot be added"
+    assert r2_msg("(${d6}) as $$x | {a: {}} | .a += $$x", "null").contains("cannot be added")
+    assert r2_msg("null | setpath((${d6}); 1)", "null").contains("Cannot index null with array")
+}
+
+test "large +=, *=, identity update, and setpath folds produce exact results" {
+    let arr_add = "reduce range(10000) as $$i ([]; . += [$$i]) | [first, last, length]"
+    let fld_add = "reduce range(10000) as $$i ({a: []}; .a += [$$i]) | .a | [first, last, length]"
+    let nested = "reduce range(10000) as $$i ({a: {k: []}}; .a[\"k\"] += [$$i]) | .a.k"
+    let obj_add = "reduce range(10000) as $$i ({}; . += {(\"k\" + ($$i|tostring)): $$i})"
+    let obj_mul = "reduce range(10000) as $$i ({}; . *= {(\"k\" + ($$i|tostring)): $$i})"
+    let dot_upd = "reduce range(10000) as $$i ([]; . |= . + [$$i]) | [first, last, length]"
+    let sp_grow = "reduce range(10000) as $$i ([]; setpath([$$i]; $$i)) | [first, last, length]"
+    let sp_in = "[range(10000)] | reduce range(length) as $$i (.; setpath([$$i]; 0))"
+    let add_nil = "[range(10000)] | reduce range(1000) as $$i (.; . += null)"
+    let alt_ok = "{a: [range(10000)]} | reduce range(1000) as $$i (.; .a //= [2]) | .a"
+    let e5 = "(null | setpath([range(65535)|0]; []))"
+    let after_e5 = "${e5} as $$x | ([] | setpath([0]; $$x)) as $$_ | ${dot_upd}"
+    check_eval([
+        (arr_add, "null", "[0,9999,10000]"),
+        (fld_add, "null", "[0,9999,10000]"),
+        ("${nested} | [first, last, length]", "null", "[0,9999,10000]"),
+        ("${obj_add} | [.k0, .k9999, length]", "null", "[0,9999,10000]"),
+        ("${obj_mul} | [.k0, .k9999, length]", "null", "[0,9999,10000]"),
+        (dot_upd, "null", "[0,9999,10000]"),
+        (sp_grow, "null", "[0,9999,10000]"),
+        ("${sp_in} | [add, length]", "null", "[0,10000]"),
+        ("${add_nil} | [first, last, length]", "null", "[0,9999,10000]"),
+        ("${alt_ok} | [first, last, length]", "null", "[0,9999,10000]"),
+        (after_e5, "null", "[0,9999,10000]"),
+    ])?
+}
