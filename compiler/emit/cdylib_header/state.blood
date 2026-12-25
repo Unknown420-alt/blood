@@ -292,6 +292,24 @@ priv fn hdr_cfn_tag(c: str) -> str {
     if end == 0u64 { "t" } else if end == s.len() { s } else { s[0u64..end].clone() }
 }
 
+/// Whether `ty` (after unwrapping zero-arg `SigNode.Refined` aliases) is a zero-arg named
+/// `foreign_transparent_handle`, so `hdr_cfn_slot` falls back to `blood_cfn_t` on 32-bit targets
+/// instead of `hdr_sig_pointee`'s 8-byte `uint64_t` data-pointee spelling.
+priv fn hdr_sig_is_transparent_handle(
+    sigs: blood.Sigs, row: u32, types: blood.Types, ty: blood.TyId, depth: u32,
+) -> bool {
+    let ti = blood.Ordinal.index(ty)
+    if depth >= 16 || ti >= types.nodes.len() { return false }
+    let blood.TyNode.Named { slot, args } = types.nodes[ti] else { return false }
+    if args.len() != 0 { return false }
+    let .Some(target) = blood.row_from(sigs, row, slot) else { return false }
+    if target.to_u64() >= sigs.sig_count() { return false }
+    if hdr_sig_refined_base(sigs, target) is .Some((base, rtypes)) {
+        return self(sigs, target, rtypes, base, depth + 1)
+    }
+    blood.check.foreign_transparent_handle(sigs, target)
+}
+
 /// One parameter or return slot of a typed `CFn<F>`, spelled as C sees it, or `None` when C11
 /// cannot name it by value (a slice, `str`, an opaque Blood struct), which keeps the untyped
 /// `blood_cfn_t` for the whole pointer.
@@ -311,6 +329,9 @@ priv fn hdr_cfn_slot(mut hs: HdrEmitState, row: u32, types: blood.Types, ty: blo
     }
     if hdr_sig_pointer_type(mut hs, row, types, ty, depth)? is .Some((base, dims)) {
         return if dims.len() == 0u64 { .Some(base) } else { .None }
+    }
+    if hs.is_p32 && hdr_sig_is_transparent_handle(hs.sigs, row, types, ty, depth) {
+        return .None
     }
     if !is_ret && node is blood.TyNode.Named { slot, args } {
         if args.len() != 0u64 { return .None }
@@ -473,8 +494,8 @@ priv fn hdr_nominal_c_emittable(m: compiler.BirModule, target: compiler.LlvmTarg
 }
 
 /// Whether `ty` embeds any nominal currently in `hs.visiting_lh` by value (through structs,
-/// unions, tagged enums, and fixed arrays, stopping at pointer/handle wrappers, target-sized ints,
-/// and already-emitted types).
+/// unions, tagged enums, and fixed arrays, stopping at direct pointer/handle wrappers,
+/// target-sized ints, and already-emitted types).
 priv fn hdr_ty_reaches_visiting(hs: HdrEmitState, ty: u32, mut seen: Set<u32>) -> bool {
     let cur = ty
     let steps: u64 = 0u64
@@ -491,7 +512,7 @@ priv fn hdr_ty_reaches_visiting(hs: HdrEmitState, ty: u32, mut seen: Set<u32>) -
     }
     match hs.st.module.types[cur.to_u64()] {
         compiler.BirTypeNode.Struct { def } => {
-            if compiler.is_transparent_u64_struct(hs.st.module, cur) { return false }
+            if compiler.classify_transparent_handle(hs.st.module, def) is .Direct { return false }
             hdr_def_reaches_visiting(hs, def, mut seen)
         }
         compiler.BirTypeNode.Enum { def } => {
